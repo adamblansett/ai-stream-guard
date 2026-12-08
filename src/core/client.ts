@@ -10,7 +10,7 @@ import {
   type IncrementalJsonOptions,
   type IncrementalJsonResult,
 } from './incremental-json.js';
-import { parseSseStream, type SseEvent } from './sse.js';
+import { autoExtractDelta, parseSseStream, type SseEvent } from './sse.js';
 import {
   buildStreamTelemetryEvent,
   estimateMessagesTokens,
@@ -80,6 +80,7 @@ export interface AiStreamClientOptions {
   readonly egressMode?: EgressGuardMode;
   readonly egressOptions?: GuardEgressOptions;
   readonly stallTimeoutMs?: number;
+  readonly maxOutputTokens?: number;
   readonly maxRetries?: number;
   readonly retryDelayMs?: number;
   readonly backoffFactor?: number;
@@ -113,6 +114,7 @@ export interface StreamRequestOptions<TJson = unknown> {
   readonly egressMode?: EgressGuardMode;
   readonly egressOptions?: GuardEgressOptions;
   readonly stallTimeoutMs?: number;
+  readonly maxOutputTokens?: number;
   readonly maxRetries?: number;
   readonly retryDelayMs?: number;
   readonly model?: string;
@@ -146,61 +148,7 @@ export function defaultExtractSseText(event: SseEvent): string {
   if (event.isDone) {
     return '';
   }
-  const trimmed = event.data.trim();
-  if (trimmed.length === 0) {
-    return '';
-  }
-
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        const record = parsed as Record<string, unknown>;
-
-        // OpenAI chat completions: choices[0].delta.content
-        if (Array.isArray(record['choices']) && record['choices'].length > 0) {
-          const first = record['choices'][0];
-          if (first && typeof first === 'object') {
-            const firstObj = first as Record<string, unknown>;
-            const delta = firstObj['delta'];
-            if (delta && typeof delta === 'object') {
-              const content = (delta as Record<string, unknown>)['content'];
-              if (typeof content === 'string') {
-                return content;
-              }
-            }
-            if (typeof firstObj['text'] === 'string') {
-              return firstObj['text'];
-            }
-          }
-        }
-
-        // Anthropic content_block_delta: delta.text
-        const deltaField = record['delta'];
-        if (deltaField && typeof deltaField === 'object') {
-          const deltaText = (deltaField as Record<string, unknown>)['text'];
-          if (typeof deltaText === 'string') {
-            return deltaText;
-          }
-        }
-        if (typeof deltaField === 'string') {
-          return deltaField;
-        }
-
-        if (typeof record['text'] === 'string') {
-          return record['text'];
-        }
-        if (typeof record['content'] === 'string') {
-          return record['content'];
-        }
-      }
-      return '';
-    } catch {
-      return event.data;
-    }
-  }
-
-  return event.data;
+  return autoExtractDelta(event.data, event.event) ?? '';
 }
 
 /**
@@ -422,6 +370,12 @@ export function createAiStreamClient(
       const egressOptions = request.egressOptions ?? clientOptions.egressOptions;
       const stallTimeoutMs =
         request.stallTimeoutMs ?? clientOptions.stallTimeoutMs ?? 15_000;
+      const maxOutputTokens =
+        request.maxOutputTokens ?? clientOptions.maxOutputTokens;
+      const hasTokenBudget =
+        maxOutputTokens !== undefined &&
+        Number.isFinite(maxOutputTokens) &&
+        maxOutputTokens >= 0;
       const maxRetries = Math.max(0, request.maxRetries ?? clientOptions.maxRetries ?? 1);
       const retryDelayMs = Math.max(
         0,
@@ -501,6 +455,7 @@ export function createAiStreamClient(
       const emitTelemetry = (
         aborted: boolean,
         errorKind: StreamErrorKind | null,
+        abortedByBudget = false,
       ): StreamTelemetryEvent => {
         const telemetry = buildStreamTelemetryEvent({
           startedAtMs,
@@ -510,6 +465,7 @@ export function createAiStreamClient(
           outputTokensEst: estimateTokens(fullText),
           redactionsCount: egressResult.redactionsCount,
           aborted,
+          abortedByBudget,
           errorKind,
           model,
           pricing,
@@ -525,8 +481,9 @@ export function createAiStreamClient(
       const failWith = (
         error: StreamGuardError,
         aborted: boolean,
+        abortedByBudget = false,
       ): StreamFailureResult<TJson> => {
-        const telemetry = emitTelemetry(aborted, error.kind);
+        const telemetry = emitTelemetry(aborted, error.kind, abortedByBudget);
         request.onError?.(error);
         return {
           ok: false,
@@ -553,6 +510,7 @@ export function createAiStreamClient(
           request.signal,
           attemptController,
         );
+        let budgetExceededError: StreamGuardError | null = null;
 
         try {
           const endpoint = request.endpoint ?? clientOptions.endpoint ?? '/api/chat';
@@ -643,6 +601,20 @@ export function createAiStreamClient(
               const jsonRes = jsonParser.feed(delta);
               request.onJson?.(jsonRes);
             }
+
+            if (hasTokenBudget) {
+              const currentOutputTokens = estimateTokens(fullText);
+              if (currentOutputTokens > maxOutputTokens) {
+                const budgetErr = new StreamGuardError(
+                  'budget_exceeded',
+                  `Output token budget exceeded: estimated ${currentOutputTokens} tokens > maxOutputTokens (${maxOutputTokens}).`,
+                  { retryable: false },
+                );
+                budgetExceededError = budgetErr;
+                attemptController.abort(budgetErr);
+                throw budgetErr;
+              }
+            }
           };
 
           if (shouldParseSse) {
@@ -675,6 +647,9 @@ export function createAiStreamClient(
                 const chunkText = decoder.decode(value, { stream: true });
                 appendDelta(chunkText);
               }
+            } catch (rawErr) {
+              await reader.cancel(rawErr).catch(() => undefined);
+              throw rawErr;
             } finally {
               reader.releaseLock();
             }
@@ -704,6 +679,10 @@ export function createAiStreamClient(
           return success;
         } catch (err) {
           cleanup();
+
+          if (budgetExceededError) {
+            return failWith(budgetExceededError, true, true);
+          }
 
           if (request.signal?.aborted) {
             return failWith(

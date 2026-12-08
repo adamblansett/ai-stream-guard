@@ -3,6 +3,7 @@ import type { EgressMessage } from './egress.js';
 export type StreamErrorKind =
   | 'egress_blocked'
   | 'stall_timeout'
+  | 'budget_exceeded'
   | 'aborted'
   | 'http_error'
   | 'network_error'
@@ -17,6 +18,7 @@ export interface StreamTelemetryEvent {
   readonly estimatedCostUsd: number;
   readonly redactionsCount: number;
   readonly aborted: boolean;
+  readonly abortedByBudget: boolean;
   readonly errorKind: StreamErrorKind | null;
   readonly model?: string;
   readonly retryCount?: number;
@@ -134,6 +136,7 @@ export interface BuildTelemetryInput {
   readonly outputTokensEst: number;
   readonly redactionsCount: number;
   readonly aborted: boolean;
+  readonly abortedByBudget?: boolean;
   readonly errorKind: StreamErrorKind | null;
   readonly model?: string;
   readonly pricing?: ModelPricing;
@@ -165,6 +168,7 @@ export function buildStreamTelemetryEvent(
     estimatedCostUsd,
     redactionsCount: input.redactionsCount,
     aborted: input.aborted,
+    abortedByBudget: input.abortedByBudget ?? false,
     errorKind: input.errorKind,
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.retryCount !== undefined ? { retryCount: input.retryCount } : {}),

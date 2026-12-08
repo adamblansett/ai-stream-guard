@@ -1,8 +1,10 @@
 export {
   PromptEgressBlockedError,
+  createCustomRedactionRule,
   guardPromptEgress,
   isValidLuhn,
   redactPromptSecrets,
+  type CreateCustomRedactionRuleOptions,
   type CustomSecretRule,
   type EgressContentPart,
   type EgressGuardMode,
@@ -16,6 +18,9 @@ export {
 } from './core/egress.js';
 
 export {
+  autoExtractDelta,
+  extractAnthropicDelta,
+  extractOpenAiDelta,
   parseSseStream,
   type ParseSseOptions,
   type SseEvent,

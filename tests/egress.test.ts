@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PromptEgressBlockedError,
+  createCustomRedactionRule,
   guardPromptEgress,
   isValidLuhn,
   redactPromptSecrets,
@@ -102,5 +103,82 @@ describe('Prompt egress secret and PII guard', () => {
     expect(() =>
       guardPromptEgress(messages, 'block', { throwOnBlock: true }),
     ).toThrow(PromptEgressBlockedError);
+  });
+
+  it('createCustomRedactionRule redacts domain-specific IDs alongside built-in secret patterns', () => {
+    const empRule = createCustomRedactionRule({
+      name: 'employee_id',
+      pattern: /\bEMP-\d{4,8}\b/,
+      replacement: '[REDACTED:EMP_ID]',
+    });
+    const mrnRule = createCustomRedactionRule({
+      name: 'mrn',
+      pattern: /\bMRN-\d{6}\b/g,
+      replacement: '[REDACTED:MRN]',
+    });
+
+    const result = redactPromptSecrets(
+      'Review EMP-12345 and MRN-654321 for nurse@hospital.org',
+      { customRules: [empRule, mrnRule] },
+    );
+
+    expect(result.redactionsCount).toBe(3);
+    expect(result.redactedText).toBe(
+      'Review [REDACTED:EMP_ID] and [REDACTED:MRN] for [REDACTED:EMAIL]',
+    );
+    expect(result.findings.map((f) => f.ruleName)).toEqual([
+      'employee_id',
+      'mrn',
+      'email',
+    ]);
+  });
+
+  it('createCustomRedactionRule normalizes regex state across repeated invocations', () => {
+    const empRule = createCustomRedactionRule({
+      name: 'employee_id',
+      pattern: /\bEMP-\d+\b/,
+      replacement: '[EMP]',
+    });
+
+    const first = redactPromptSecrets('EMP-100 EMP-200', { customRules: [empRule] });
+    const second = redactPromptSecrets('EMP-300', { customRules: [empRule] });
+
+    expect(first.redactedText).toBe('[EMP] [EMP]');
+    expect(first.redactionsCount).toBe(2);
+    expect(second.redactedText).toBe('[EMP]');
+    expect(second.redactionsCount).toBe(1);
+  });
+
+  it('createCustomRedactionRule integrates with guardPromptEgress block mode and fallback replacement', () => {
+    const mrnRule = createCustomRedactionRule({
+      name: 'patient_mrn',
+      pattern: /\bMRN-\d{6}\b/,
+    });
+
+    const redacted = guardPromptEgress(
+      [{ role: 'user', content: 'Chart MRN-112233' }],
+      'redact',
+      {
+        customRules: [mrnRule],
+        replacement: (_cat, ruleName) => `[MASKED:${ruleName}]`,
+      },
+    );
+    expect(redacted.allowed).toBe(true);
+    expect(redacted.messages[0]?.content).toBe('Chart [MASKED:patient_mrn]');
+
+    const blocked = guardPromptEgress(
+      [{ role: 'user', content: 'Chart MRN-112233' }],
+      'block',
+      { customRules: [mrnRule] },
+    );
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.findings[0]?.ruleName).toBe('patient_mrn');
+  });
+
+  it('createCustomRedactionRule rejects empty rule names', () => {
+    expect(() =>
+      createCustomRedactionRule({ name: '   ', pattern: /EMP-\d+/ }),
+    ).toThrow(/non-empty/i);
   });
 });

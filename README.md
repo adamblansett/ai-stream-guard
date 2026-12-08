@@ -7,10 +7,10 @@ Zero-dependency LLM streaming guard: outbound prompt PII/secret redaction and bl
 ## Features
 
 - **Zero runtime dependencies** (`dependencies: {}`) — optional peer adapters for `react`, `next`, `vue`, and `@angular/core`.
-- **Prompt Egress Guard (`redact` & `block` modes):** Detects and redacts/blocks emails, US SSNs, Luhn-validated credit cards, AWS keys (`AKIA...`), OpenAI keys (`sk-...`), Anthropic keys (`sk-ant-...`), Stripe keys (`sk_live_...`), GitHub tokens (`ghp_...`), Bearer JWTs, and PEM private keys before outbound `fetch`.
-- **Chunk-Boundary-Safe SSE Parser:** Handles UTF-8 multi-byte splits, `\r\n`/`\r`/`\n` line endings, multi-line `data:` blocks, `event:`/`id:`/`retry:` fields, and `[DONE]`.
+- **Prompt Egress Guard (`redact` & `block` modes):** Detects and redacts/blocks emails, US SSNs, Luhn-validated credit cards, AWS keys (`AKIA...`), OpenAI keys (`sk-...`), Anthropic keys (`sk-ant-...`), Stripe keys (`sk_live_...`), GitHub tokens (`ghp_...`), Bearer JWTs, PEM private keys, and domain-specific rules via `createCustomRedactionRule` before outbound `fetch`.
+- **Chunk-Boundary-Safe SSE Parser & Provider Extractors:** Handles UTF-8 multi-byte splits, `\r\n`/`\r`/`\n` line endings, multi-line `data:` blocks, `event:`/`id:`/`retry:` fields, `[DONE]`, and provider-aware delta extractors (`extractOpenAiDelta`, `extractAnthropicDelta`, `autoExtractDelta`).
 - **Incremental JSON Repair (`IncrementalJsonParser`):** Safely closes unclosed braces, brackets, and strings on partial streaming JSON chunks so UIs render partial structured fields without `JSON.parse` crashes.
-- **Stream Resilience & Telemetry:** `AbortController` cancellation, inter-chunk stall timeout recovery (`stallTimeoutMs`), pre-first-token retry, and structured `StreamTelemetryEvent` (`ttftMs`, `totalDurationMs`, `inputTokensEst`, `outputTokensEst`, `estimatedCostUsd`, `redactionsCount`, `aborted`, `errorKind`).
+- **Stream Resilience, Token Circuit Breaker & Telemetry:** `AbortController` cancellation, inter-chunk stall timeout recovery (`stallTimeoutMs`), mid-stream `maxOutputTokens` circuit breaker (`abortedByBudget` / `budget_exceeded`), pre-first-token retry, and structured `StreamTelemetryEvent` (`ttftMs`, `totalDurationMs`, `inputTokensEst`, `outputTokensEst`, `estimatedCostUsd`, `redactionsCount`, `aborted`, `abortedByBudget`, `errorKind`).
 
 ---
 
@@ -24,25 +24,41 @@ npm install @adamblansett/ai-stream-guard
 
 ## 60-Second Quickstart & Side-by-Side Examples
 
-### 1. Vanilla TypeScript
+### 1. Vanilla TypeScript (Custom Redaction, Provider Extractors & Budget Cap)
 
 ```ts
-import { createAiStreamClient } from '@adamblansett/ai-stream-guard';
+import {
+  autoExtractDelta,
+  createAiStreamClient,
+  createCustomRedactionRule,
+} from '@adamblansett/ai-stream-guard';
+
+const employeeIdRule = createCustomRedactionRule({
+  name: 'employee_id',
+  pattern: /\bEMP-\d{4,8}\b/,
+  replacement: '[REDACTED:EMP_ID]',
+});
 
 const client = createAiStreamClient({
   endpoint: '/api/chat',
   model: 'gpt-4o-mini',
   egressMode: 'redact',
+  egressOptions: { customRules: [employeeIdRule] },
   stallTimeoutMs: 10_000,
-  onTelemetry: (ev) => console.log('TTFT:', ev.ttftMs, 'Cost:', ev.estimatedCostUsd),
+  maxOutputTokens: 2048,
+  extractText: (ev) => autoExtractDelta(ev.data, ev.event) ?? '',
+  onTelemetry: (ev) =>
+    console.log('TTFT:', ev.ttftMs, 'Budget abort:', ev.abortedByBudget, 'Cost:', ev.estimatedCostUsd),
 });
 
 const result = await client.stream<{ summary: string }>({
-  messages: [{ role: 'user', content: 'Summarize ticket for alice@example.com' }],
+  messages: [{ role: 'user', content: 'Summarize ticket EMP-48291 for alice@example.com' }],
   jsonMode: true,
   onJson: (partial) => console.log('Partial JSON:', partial.value),
 });
 ```
+
+See [examples/guarded-stream.ts](./examples/guarded-stream.ts) for a full runnable example covering `extractOpenAiDelta`, `extractAnthropicDelta`, `createCustomRedactionRule`, and `maxOutputTokens`.
 
 ### 2. React
 
@@ -123,7 +139,7 @@ export class ChatComponent {
 
 | Import Path | Exports |
 | :--- | :--- |
-| `@adamblansett/ai-stream-guard` | `createAiStreamClient`, `redactPromptSecrets`, `guardPromptEgress`, `isValidLuhn`, `parseSseStream`, `IncrementalJsonParser`, `repairPartialJson`, `wrapStreamWithStallGuard`, telemetry & error types |
+| `@adamblansett/ai-stream-guard` | `createAiStreamClient`, `redactPromptSecrets`, `guardPromptEgress`, `createCustomRedactionRule`, `isValidLuhn`, `parseSseStream`, `extractOpenAiDelta`, `extractAnthropicDelta`, `autoExtractDelta`, `IncrementalJsonParser`, `repairPartialJson`, `wrapStreamWithStallGuard`, telemetry & error types |
 | `@adamblansett/ai-stream-guard/react` | `useGuardedAiStream`, `GuardedAiStreamProvider` |
 | `@adamblansett/ai-stream-guard/next` | `createGuardedStreamRoute` |
 | `@adamblansett/ai-stream-guard/vue` | `useGuardedAiStream` |

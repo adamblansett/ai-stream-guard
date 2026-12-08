@@ -32,6 +32,14 @@ export interface CustomSecretRule {
   readonly validate?: (match: string) => boolean;
 }
 
+export interface CreateCustomRedactionRuleOptions {
+  readonly name: string;
+  readonly pattern: RegExp;
+  readonly replacement?: string;
+  readonly category?: SecretCategory;
+  readonly validate?: (match: string) => boolean;
+}
+
 export interface RedactOptions {
   readonly enabledCategories?: readonly SecretCategory[];
   readonly disabledCategories?: readonly SecretCategory[];
@@ -207,6 +215,30 @@ const BUILT_IN_RULES: readonly InternalRule[] = [
 function createGlobalRegex(pattern: RegExp): RegExp {
   const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
   return new RegExp(pattern.source, flags);
+}
+
+/**
+ * Creates a validated custom redaction rule for domain-specific secrets or PII
+ * (such as internal employee IDs or medical record numbers).
+ */
+export function createCustomRedactionRule(
+  options: CreateCustomRedactionRuleOptions,
+): CustomSecretRule {
+  const trimmedName = options.name.trim();
+  if (trimmedName.length === 0) {
+    throw new Error('Custom redaction rule name must be a non-empty string.');
+  }
+  if (!(options.pattern instanceof RegExp)) {
+    throw new TypeError('Custom redaction rule pattern must be a RegExp.');
+  }
+
+  return {
+    name: trimmedName,
+    pattern: createGlobalRegex(options.pattern),
+    category: options.category ?? 'custom',
+    ...(options.replacement !== undefined ? { replacement: options.replacement } : {}),
+    ...(options.validate !== undefined ? { validate: options.validate } : {}),
+  };
 }
 
 function maskPreview(raw: string): string {

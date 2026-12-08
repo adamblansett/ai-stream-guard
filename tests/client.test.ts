@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAiStreamClient,
+  extractAnthropicDelta,
   type StreamTelemetryEvent,
 } from '../src/index.js';
 
@@ -215,6 +216,180 @@ describe('createAiStreamClient', () => {
       expect(result.error.kind).toBe('aborted');
       expect(result.telemetry.aborted).toBe(true);
       expect(result.telemetry.errorKind).toBe('aborted');
+    }
+  });
+
+  it('aborts SSE stream mid-flight when output token estimate exceeds maxOutputTokens', async () => {
+    const encoder = new TextEncoder();
+    let streamCancelled = false;
+    let emittedTelemetry: StreamTelemetryEvent | undefined;
+    let chunksPulled = 0;
+
+    const client = createAiStreamClient({
+      endpoint: 'https://api.example.test/budget',
+      maxOutputTokens: 5, // ~20 chars
+      maxRetries: 2,
+      fetch: async () => {
+        const frames = [
+          'data: {"choices":[{"delta":{"content":"Short "}}]}\n\n', // 6 chars (~2 tokens)
+          'data: {"choices":[{"delta":{"content":"exceeding twenty characters now"}}]}\n\n', // 37 chars (~10 tokens)
+          'data: {"choices":[{"delta":{"content":" should never arrive 1"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":" should never arrive 2"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":" should never arrive 3"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":" should never arrive 4"}}]}\n\n',
+        ];
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (chunksPulled < frames.length) {
+              controller.enqueue(encoder.encode(frames[chunksPulled]!));
+              chunksPulled += 1;
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      },
+    });
+
+    const result = await client.stream({
+      prompt: 'Write a story',
+      onTelemetry: (ev) => {
+        emittedTelemetry = ev;
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(streamCancelled).toBe(true);
+    expect(chunksPulled).toBeLessThan(6);
+    if (!result.ok) {
+      expect(result.error.kind).toBe('budget_exceeded');
+      expect(result.error.retryable).toBe(false);
+      expect(result.text).not.toContain('should never arrive');
+      expect(result.telemetry.aborted).toBe(true);
+      expect(result.telemetry.abortedByBudget).toBe(true);
+      expect(result.telemetry.errorKind).toBe('budget_exceeded');
+      expect(result.telemetry.outputTokensEst).toBeGreaterThan(5);
+      expect(result.telemetry.retryCount).toBe(0);
+    }
+    expect(emittedTelemetry?.abortedByBudget).toBe(true);
+  });
+
+  it('allows per-request maxOutputTokens override and sets abortedByBudget false when within budget', async () => {
+    const client = createAiStreamClient({
+      endpoint: 'https://api.example.test/budget-override',
+      maxOutputTokens: 2,
+      fetch: async () =>
+        createSseResponse([
+          'data: {"choices":[{"delta":{"content":"Hello world!"}}]}\n\n', // 12 chars = 3 tokens
+          'data: [DONE]\n\n',
+        ]),
+    });
+
+    const result = await client.stream({
+      prompt: 'Hi',
+      maxOutputTokens: 10,
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.text).toBe('Hello world!');
+      expect(result.telemetry.aborted).toBe(false);
+      expect(result.telemetry.abortedByBudget).toBe(false);
+      expect(result.telemetry.errorKind).toBeNull();
+    }
+  });
+
+  it('enforces maxOutputTokens mid-stream circuit breaker in plain-text stream format', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+
+    const client = createAiStreamClient({
+      endpoint: 'https://api.example.test/text-budget',
+      format: 'text',
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('Alpha beta ')); // 11 chars (~3 tokens)
+            controller.enqueue(encoder.encode('gamma delta epsilon zeta ')); // 36 chars (~9 tokens)
+            controller.enqueue(encoder.encode('should-not-appear'));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      },
+    });
+
+    const result = await client.stream({
+      prompt: 'List Greek letters',
+      maxOutputTokens: 4,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(cancelled).toBe(true);
+    if (!result.ok) {
+      expect(result.error.kind).toBe('budget_exceeded');
+      expect(result.telemetry.abortedByBudget).toBe(true);
+      expect(result.text).not.toContain('should-not-appear');
+    }
+  });
+
+  it('streams Anthropic SSE payloads using extractAnthropicDelta', async () => {
+    const client = createAiStreamClient({
+      endpoint: 'https://api.example.test/anthropic',
+      extractText: (ev) => extractAnthropicDelta(ev.data, ev.event) ?? '',
+      fetch: async () =>
+        createSseResponse([
+          'event: message_start\ndata: {"type":"message_start"}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude "}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ready"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+    });
+
+    const result = await client.stream({ prompt: 'Ping' });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.text).toBe('Claude ready');
+      expect(result.telemetry.abortedByBudget).toBe(false);
+      expect(result.telemetry.chunkCount).toBe(2);
+    }
+  });
+
+  it('does not retry when aborted by maxOutputTokens even if maxRetries > 0', async () => {
+    const fetchSpy = vi.fn(async () =>
+      createSseResponse([
+        'data: {"choices":[{"delta":{"content":"Way too many tokens here for budget"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const client = createAiStreamClient({
+      endpoint: 'https://api.example.test/no-retry-budget',
+      maxRetries: 3,
+      maxOutputTokens: 2,
+      fetch: fetchSpy,
+    });
+
+    const result = await client.stream({ prompt: 'Go' });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe('budget_exceeded');
+      expect(result.telemetry.abortedByBudget).toBe(true);
     }
   });
 });
