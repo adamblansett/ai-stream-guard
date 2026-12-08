@@ -1,0 +1,143 @@
+# `@adamblansett/ai-stream-guard`
+
+Zero-dependency LLM streaming guard: outbound prompt PII/secret redaction and blocking, chunk-boundary-safe SSE parsing, incremental JSON repair, inter-chunk stall timeout recovery, telemetry, and adapters for Vanilla TypeScript, React, Next.js App Router, Vue 3, and Angular.
+
+---
+
+## Features
+
+- **Zero runtime dependencies** (`dependencies: {}`) — optional peer adapters for `react`, `next`, `vue`, and `@angular/core`.
+- **Prompt Egress Guard (`redact` & `block` modes):** Detects and redacts/blocks emails, US SSNs, Luhn-validated credit cards, AWS keys (`AKIA...`), OpenAI keys (`sk-...`), Anthropic keys (`sk-ant-...`), Stripe keys (`sk_live_...`), GitHub tokens (`ghp_...`), Bearer JWTs, and PEM private keys before outbound `fetch`.
+- **Chunk-Boundary-Safe SSE Parser:** Handles UTF-8 multi-byte splits, `\r\n`/`\r`/`\n` line endings, multi-line `data:` blocks, `event:`/`id:`/`retry:` fields, and `[DONE]`.
+- **Incremental JSON Repair (`IncrementalJsonParser`):** Safely closes unclosed braces, brackets, and strings on partial streaming JSON chunks so UIs render partial structured fields without `JSON.parse` crashes.
+- **Stream Resilience & Telemetry:** `AbortController` cancellation, inter-chunk stall timeout recovery (`stallTimeoutMs`), pre-first-token retry, and structured `StreamTelemetryEvent` (`ttftMs`, `totalDurationMs`, `inputTokensEst`, `outputTokensEst`, `estimatedCostUsd`, `redactionsCount`, `aborted`, `errorKind`).
+
+---
+
+## Installation
+
+```bash
+npm install @adamblansett/ai-stream-guard
+```
+
+---
+
+## 60-Second Quickstart & Side-by-Side Examples
+
+### 1. Vanilla TypeScript
+
+```ts
+import { createAiStreamClient } from '@adamblansett/ai-stream-guard';
+
+const client = createAiStreamClient({
+  endpoint: '/api/chat',
+  model: 'gpt-4o-mini',
+  egressMode: 'redact',
+  stallTimeoutMs: 10_000,
+  onTelemetry: (ev) => console.log('TTFT:', ev.ttftMs, 'Cost:', ev.estimatedCostUsd),
+});
+
+const result = await client.stream<{ summary: string }>({
+  messages: [{ role: 'user', content: 'Summarize ticket for alice@example.com' }],
+  jsonMode: true,
+  onJson: (partial) => console.log('Partial JSON:', partial.value),
+});
+```
+
+### 2. React
+
+```tsx
+import { useGuardedAiStream } from '@adamblansett/ai-stream-guard/react';
+
+export function AssistantPanel() {
+  const { text, json, isStreaming, error, redactionsCount, start, stop } =
+    useGuardedAiStream<{ summary: string }>({ endpoint: '/api/chat', jsonMode: true });
+
+  return (
+    <div>
+      <button onClick={() => start({ prompt: 'Summarize report' })} disabled={isStreaming}>
+        Run
+      </button>
+      <button onClick={stop} disabled={!isStreaming}>Stop</button>
+      {redactionsCount > 0 && <small>Redacted {redactionsCount} secret(s)</small>}
+      {error && <p>Error: {error.kind}</p>}
+      <pre>{json?.summary ?? text}</pre>
+    </div>
+  );
+}
+```
+
+### 3. Next.js App Router (`app/api/chat/route.ts`)
+
+```ts
+import { createGuardedStreamRoute } from '@adamblansett/ai-stream-guard/next';
+
+export const POST = createGuardedStreamRoute({
+  egressMode: 'block',
+  stallTimeoutMs: 15_000,
+  async handler({ messages, signal }) {
+    const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: 'gpt-4o-mini', messages, stream: true }),
+      signal,
+    });
+    return upstream;
+  },
+});
+```
+
+### 4. Vue 3 (Composition API)
+
+```ts
+import { useGuardedAiStream } from '@adamblansett/ai-stream-guard/vue';
+
+const { text, json, isStreaming, start, stop } = useGuardedAiStream<{ answer: string }>({
+  endpoint: '/api/chat',
+  jsonMode: true,
+});
+// Automatically aborts in-flight stream onScopeDispose
+```
+
+### 5. Angular (Signals)
+
+```ts
+import { Component } from '@angular/core';
+import { createGuardedAiStreamSignal } from '@adamblansett/ai-stream-guard/angular';
+
+@Component({ selector: 'app-chat', template: '{{ stream.text() }}' })
+export class ChatComponent {
+  readonly stream = createGuardedAiStreamSignal<{ answer: string }>({
+    endpoint: '/api/chat',
+    jsonMode: true,
+  });
+}
+```
+
+---
+
+## Subpath Exports
+
+| Import Path | Exports |
+| :--- | :--- |
+| `@adamblansett/ai-stream-guard` | `createAiStreamClient`, `redactPromptSecrets`, `guardPromptEgress`, `isValidLuhn`, `parseSseStream`, `IncrementalJsonParser`, `repairPartialJson`, `wrapStreamWithStallGuard`, telemetry & error types |
+| `@adamblansett/ai-stream-guard/react` | `useGuardedAiStream`, `GuardedAiStreamProvider` |
+| `@adamblansett/ai-stream-guard/next` | `createGuardedStreamRoute` |
+| `@adamblansett/ai-stream-guard/vue` | `useGuardedAiStream` |
+| `@adamblansett/ai-stream-guard/angular` | `createGuardedAiStreamSignal` |
+
+---
+
+## Companion Tools
+
+- [`llm-eval-toolkit`](https://github.com/adamblansett/llm-eval-toolkit) — Deterministic offline & CI evaluation harnesses for LLM prompts, structured outputs, and regression gates.
+- [`ai-app-production-auditor`](https://github.com/adamblansett/ai-app-production-auditor) — Automated production-readiness auditing for AI applications (egress security, streaming reliability, observability, and cost guardrails).
+
+---
+
+## License
+
+MIT © 2026 [Adam Blansett](https://github.com/adamblansett)
