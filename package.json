@@ -1,6 +1,6 @@
 {
   "name": "@adamblansett/ai-stream-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency LLM streaming guard: prompt PII/secret egress redaction & blocking, chunk-safe SSE parsing, incremental JSON repair, stall recovery, telemetry, and adapters for React, Next.js, Vue 3, and Angular.",
   "type": "module",
   "license": "MIT",
