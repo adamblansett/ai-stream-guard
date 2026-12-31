@@ -2,6 +2,9 @@
 
 Zero-dependency LLM streaming guard: outbound prompt PII/secret redaction and blocking, chunk-boundary-safe SSE parsing, incremental JSON repair, inter-chunk stall timeout recovery, telemetry, and adapters for Vanilla TypeScript, React, Next.js App Router, Vue 3, and Angular.
 
+> **Important AI Egress Disclaimer (No Guarantee of Complete Redaction):**
+> `ai-stream-guard` is an automated LLM streaming and egress-redaction utility provided **"as is"**, without warranty of any kind, under the MIT License. Pattern-based redaction and blocking **do not guarantee complete PII/secret detection, regulatory compliance, or production readiness**; validate egress controls and provider DPAs independently before processing sensitive data.
+
 ---
 
 ## Features
