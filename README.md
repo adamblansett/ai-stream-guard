@@ -4,6 +4,8 @@ Zero-dependency LLM streaming guard: outbound prompt PII/secret redaction and bl
 
 > **Important AI Egress Disclaimer (No Guarantee of Complete Redaction):**
 > `ai-stream-guard` is an automated LLM streaming and egress-redaction utility provided **"as is"**, without warranty of any kind, under the MIT License. Pattern-based redaction and blocking **do not guarantee complete PII/secret detection, regulatory compliance, or production readiness**; validate egress controls and provider DPAs independently before processing sensitive data.
+> **AI & Automated Output Notice:** AI models and automated tools can make mistakes—outputs may be inaccurate, incomplete, outdated, or hallucinated and do not constitute financial, investment, accounting, tax, legal, or other professional advice. Always verify results independently with a qualified professional before acting or relying on them.
+> **No Liability (Use at Your Own Risk):** Neither the author nor any contributors shall be held liable for any direct, indirect, incidental, consequential, financial, or other damages, losses, penalties, or decisions arising from the use of or reliance on this software or its outputs.
 
 ---
 
